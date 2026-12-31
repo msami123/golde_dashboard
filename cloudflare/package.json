@@ -1,0 +1,26 @@
+{
+  "name": "gold-project",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "dev": "npm run db:local && wrangler dev --local --ip 127.0.0.1 --port 8788 --inspector-port 9231",
+    "test": "node --test",
+    "build": "node scripts/assets.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "lucide-static": "^1.98.0",
+    "miniflare": "5.20261217.1",
+    "sharp": "^0.35.5",
+    "wrangler": "4.177.0"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "bcryptjs": "^3.0.3",
+    "fflate": "^0.8.4"
+  }
+}

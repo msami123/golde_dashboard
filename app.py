@@ -63,7 +63,12 @@ with st.sidebar:
 
     st.divider()
 
-    refresh_clicked = st.button(t("refresh_price"))
+    st.caption(
+        "يتحدّث السعر مرة يوميًا بتوقيت السعودية. يعرض الزر آخر سعر متاح."
+        if get_lang() == "ar"
+        else "The price updates once a day on Riyadh time. Check for the latest available quote."
+    )
+    refresh_clicked = st.button("التحقق من السعر" if get_lang() == "ar" else "Check price")
     price_data = get_gold_price(force_refresh=refresh_clicked)
 
     gram_price = price_data.get("current_gram_price", 0.0)
@@ -72,6 +77,12 @@ with st.sidebar:
     gram_change = price_data.get("gram_change", 0.0)
 
     st.markdown(f"### {t('current_gold_price')}")
+    error_code = price_data.get("error")
+    if error_code == "refresh_pending":
+        st.info(
+            "جارٍ تحديث السعر. تحقّق مرة أخرى بعد لحظات."
+            if get_lang() == "ar" else "Price update in progress. Check again in a moment."
+        )
     if gram_price > 0:
         delta = None
         if change_pct is not None and abs(change_pct) > 0:
@@ -95,7 +106,6 @@ with st.sidebar:
             )
         if price_data.get("stale"):
             st.warning(t("price_stale"))
-        error_code = price_data.get("error")
         if error_code == "quota_exceeded":
             st.error(t("api_quota_exceeded"))
         elif error_code == "invalid_key":
@@ -104,11 +114,10 @@ with st.sidebar:
             st.info(t("api_key_missing"))
         elif error_code == "network_error":
             st.error(t("api_network_error"))
-        elif error_code and error_code.startswith("http_"):
+        elif error_code and error_code != "refresh_pending":
             st.error(t("api_fetch_failed"))
-    else:
+    elif error_code != "refresh_pending":
         st.warning(t("price_unavailable"))
-        error_code = price_data.get("error")
         if not get_gold_api_key() or error_code == "missing_key":
             st.info(t("api_key_missing"))
         elif error_code == "quota_exceeded":
@@ -117,7 +126,7 @@ with st.sidebar:
             st.error(t("api_fetch_failed"))
 
     if get_gold_api_key():
-        usage = get_api_usage_stats()
+        usage = get_api_usage_stats(price_data)
         st.caption(f"**{t('api_usage_title')}**")
         st.caption(f"{t('api_usage_month')}: {usage['month_total']}")
         st.caption(f"{t('api_usage_total')}: {usage['all_time']}")
@@ -128,7 +137,7 @@ with st.sidebar:
                 else t("api_usage_last_fail")
             )
             st.caption(last_label)
-        st.caption(t("api_usage_limit_hint").format(limit=GOLD_API_MONTHLY_LIMIT))
+        st.caption(t("api_usage_limit_hint").format(limit=usage.get("limit", GOLD_API_MONTHLY_LIMIT)))
 
     st.divider()
 

@@ -53,17 +53,12 @@ def get_cookie_secret() -> str:
     return _secret_or_env("COOKIE_SECRET", "dev-change-me-in-production")
 
 
-GOLD_API_KEY = get_gold_api_key()
-GOLD_API_URL = "https://www.goldapi.io/api/XAU/SAR"
+GOLD_PRICE_WORKER_URL = "https://gold-project.msami0700.workers.dev/api/price"
 CURRENCY = "SAR"
 OUNCES_PER_GRAM = 31.1034768
 CACHE_FILE = CACHE_DIR / "gold_price_cache.json"
 HISTORY_CACHE_FILE = CACHE_DIR / "gold_price_history.json"
-API_USAGE_FILE = CACHE_DIR / "api_usage.json"
 GOLD_API_MONTHLY_LIMIT = 100
-# Use cached price until the user clicks "Refresh" (saves GoldAPI requests).
-GOLD_PRICE_MANUAL_REFRESH_ONLY = True
-CACHE_TTL_MINUTES = 60 * 24 * 30
 ENABLE_MONTHLY_SELL_PROJECTION = False
 PROJECTION_START = date(2026, 1, 1)
 DEFAULT_LANGUAGE = "ar"

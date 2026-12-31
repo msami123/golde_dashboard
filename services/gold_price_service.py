@@ -1,252 +1,147 @@
-import hashlib
+import hmac
 import json
+import math
+import time
 from datetime import date, datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import requests
 import streamlit as st
 
 from config import (
-    API_USAGE_FILE,
     CACHE_FILE,
-    CACHE_TTL_MINUTES,
-    GOLD_API_URL,
-    GOLD_PRICE_MANUAL_REFRESH_ONLY,
+    GOLD_PRICE_WORKER_URL,
     HISTORY_CACHE_FILE,
-    OUNCES_PER_GRAM,
     PROJECTION_START,
     get_gold_api_key,
 )
-from utils.formatting import round_num
+from utils.formatting import SAUDI_TZ, round_num
+
+_EMPTY_QUOTE = {
+    "current_ounce_price": 0.0,
+    "current_gram_price": 0.0,
+    "ounce_change": 0.0,
+    "gram_change": 0.0,
+    "change_pct": 0.0,
+    "currency": "SAR",
+    "metal": "XAU",
+    "fetched_at": None,
+}
 
 
-def _read_cache() -> dict | None:
-    if not CACHE_FILE.exists():
-        return None
+def _read_json(path: Path) -> dict:
     try:
-        with open(CACHE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _write_cache(data: dict) -> None:
+    # Streamlit sessions share this file. Publish a complete snapshot atomically.
     CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def _read_history_cache() -> dict:
-    if not HISTORY_CACHE_FILE.exists():
-        return {}
+    tmp = NamedTemporaryFile("w", dir=CACHE_FILE.parent, encoding="utf-8", delete=False)
     try:
-        with open(HISTORY_CACHE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return {}
+        with tmp:
+            json.dump(data, tmp, ensure_ascii=False, allow_nan=False)
+        Path(tmp.name).replace(CACHE_FILE)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
-def _write_history_cache(data: dict) -> None:
-    HISTORY_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(HISTORY_CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+def get_api_usage_stats(price_data: dict | None = None) -> dict:
+    # The Worker counts actual GoldAPI attempts across both apps.
+    data = price_data if price_data is not None else _read_json(CACHE_FILE)
+    usage = data.get("usage")
+    counts = ("month_total", "month_success", "month_failed", "all_time")
+    if isinstance(usage, dict) and all(type(usage.get(k)) is int for k in counts):
+        last = usage.get("last")
+        return {**usage, "last": last if isinstance(last, dict) else None}
+    return {"month_total": 0, "month_success": 0, "month_failed": 0, "all_time": 0, "last": None}
 
 
-def _read_usage_log() -> list[dict]:
-    if not API_USAGE_FILE.exists():
-        return []
+def _quote_time(data: dict) -> datetime | None:
     try:
-        with open(API_USAGE_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            return data
-        return data.get("requests", [])
-    except (json.JSONDecodeError, OSError, AttributeError):
-        return []
+        stamp = datetime.fromisoformat(data["fetched_at"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(SAUDI_TZ)
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+        return None
 
 
-def _write_usage_log(requests: list[dict]) -> None:
-    API_USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(API_USAGE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"requests": requests[-500:]}, f, ensure_ascii=False, indent=2)
-
-
-def _log_api_request(endpoint: str, success: bool, error: str | None = None) -> None:
-    requests = _read_usage_log()
-    requests.append(
-        {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "endpoint": endpoint,
-            "success": success,
-            "error": error,
-        }
+def _valid_quote(data: dict) -> bool:
+    fields = ("current_gram_price", "current_ounce_price", "gram_change", "ounce_change", "change_pct")
+    return (
+        data.get("currency") == "SAR" and data.get("metal") == "XAU"
+        and all(type(data.get(k)) in (int, float) and math.isfinite(data[k]) for k in fields)
+        and data["current_gram_price"] > 0 and data["current_ounce_price"] > 0
+        and _quote_time(data) is not None
     )
-    _write_usage_log(requests)
 
 
-def get_api_usage_stats() -> dict:
-    requests = _read_usage_log()
-    now = datetime.now(timezone.utc)
-    month_prefix = now.strftime("%Y-%m")
-
-    month_requests = [
-        r for r in requests if str(r.get("at", "")).startswith(month_prefix)
-    ]
-
-    last = requests[-1] if requests else None
-    return {
-        "month_total": len(month_requests),
-        "month_success": sum(1 for r in month_requests if r.get("success")),
-        "month_failed": sum(1 for r in month_requests if not r.get("success")),
-        "all_time": len(requests),
-        "last": last,
-    }
+def _cache_is_fresh(data: dict) -> bool:
+    stamp = _quote_time(data)
+    return bool(stamp and stamp.date() == datetime.now(SAUDI_TZ).date()
+                and not data.get("stale") and not data.get("error"))
 
 
-def _api_key_fingerprint(api_key: str) -> str:
-    if not api_key:
-        return ""
-    return hashlib.sha256(api_key.encode()).hexdigest()[:12]
-
-
-def _cache_is_fresh(cache: dict) -> bool:
-    if GOLD_PRICE_MANUAL_REFRESH_ONLY and cache.get("fetched_at"):
-        return True
-
-    fetched_at = cache.get("fetched_at")
-    if not fetched_at:
-        return False
-    try:
-        cached_time = datetime.fromisoformat(fetched_at)
-        if cached_time.tzinfo is None:
-            cached_time = cached_time.replace(tzinfo=timezone.utc)
-        age_minutes = (datetime.now(timezone.utc) - cached_time).total_seconds() / 60
-        return age_minutes < CACHE_TTL_MINUTES
-    except ValueError:
-        return False
-
-
-def _derive_change_pct(ounce_price: float, ounce_change: float, change_pct: float) -> float:
-    if change_pct:
-        return change_pct
-    if ounce_change and ounce_price:
-        previous_price = ounce_price - ounce_change
-        if previous_price:
-            return round_num((ounce_change / previous_price) * 100)
-    return 0.0
-
-
-def _api_error_code(exc: Exception) -> str:
-    if isinstance(exc, requests.HTTPError) and exc.response is not None:
-        status = exc.response.status_code
-        if status == 403:
-            return "quota_exceeded"
-        if status == 401:
-            return "invalid_key"
-        return f"http_{status}"
-    if isinstance(exc, requests.RequestException):
-        return "network_error"
-    if isinstance(exc, ValueError):
-        return "missing_key"
-    return "unknown"
-
-
-def _fetch_from_api() -> dict:
-    api_key = get_gold_api_key()
-    if not api_key:
-        raise ValueError("GOLD_API_KEY not configured")
-
+def _fetch_worker() -> dict:
+    key = get_gold_api_key().strip()
+    if not key:
+        return {"error": "missing_key"}
+    timestamp = str(int(time.time()))
+    signature = hmac.digest(key.encode("utf-8"), f"gold-price:v1:{timestamp}".encode("utf-8"), "sha256")
     try:
         response = requests.get(
-            GOLD_API_URL,
-            headers={
-                "x-access-token": api_key,
-                "Content-Type": "application/json",
-            },
-            timeout=10,
+            GOLD_PRICE_WORKER_URL,
+            headers={"X-Gold-Timestamp": timestamp, "X-Gold-Signature": signature.hex()},
+            timeout=15,
+            allow_redirects=False,
         )
-        response.raise_for_status()
+        if response.status_code in (401, 403):
+            return {"error": "invalid_key"}
+        if response.status_code != 200:
+            return {"error": f"http_{response.status_code}"}
         payload = response.json()
-        _log_api_request("current", success=True)
-    except Exception as exc:
-        _log_api_request("current", success=False, error=_api_error_code(exc))
-        raise
-
-    ounce_price = float(payload["price"])
-    gram_price = float(payload["price_gram_24k"]) if payload.get("price_gram_24k") else (
-        ounce_price / OUNCES_PER_GRAM
-    )
-    ounce_change = float(payload.get("ch") or 0.0)
-    change_pct = _derive_change_pct(
-        ounce_price,
-        ounce_change,
-        float(payload["chp"]) if payload.get("chp") is not None else 0.0,
-    )
-    gram_change = ounce_change / OUNCES_PER_GRAM
-
-    return {
-        "current_ounce_price": ounce_price,
-        "current_gram_price": gram_price,
-        "ounce_change": round_num(ounce_change),
-        "gram_change": round_num(gram_change),
-        "change_pct": round_num(change_pct),
-        "currency": payload.get("currency", "SAR"),
-        "metal": payload.get("metal", "XAU"),
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
-        "source": "api",
-        "stale": False,
-        "error": None,
-        "api_key_fingerprint": _api_key_fingerprint(api_key),
-    }
+        if isinstance(payload, dict):
+            return payload
+    except ValueError:
+        pass
+    except requests.RequestException:
+        return {"error": "network_error"}
+    return {"error": "invalid_response"}
 
 
 def get_gold_price(force_refresh: bool = False) -> dict:
-    cache = _read_cache()
-    api_key = get_gold_api_key()
-    key_fingerprint = _api_key_fingerprint(api_key)
+    cache = _read_json(CACHE_FILE)
+    cached = _valid_quote(cache)
+    # Pre-migration quotes can be fallbacks. Only Worker quotes include usage.
+    if not force_refresh and cached and "usage" in cache and _cache_is_fresh(cache):
+        return {**cache, "source": "cache"}
 
-    if (
-        cache
-        and key_fingerprint
-        and cache.get("api_key_fingerprint") not in (None, key_fingerprint)
-    ):
-        force_refresh = True
-
-    if not force_refresh and cache and _cache_is_fresh(cache):
-        result = dict(cache)
-        result["change_pct"] = _derive_change_pct(
-            float(result.get("current_ounce_price") or 0.0),
-            float(result.get("ounce_change") or 0.0),
-            float(result.get("change_pct") or 0.0),
-        )
-        result["stale"] = False
-        result["error"] = None
-        return result
-
-    try:
-        price_data = _fetch_from_api()
-        _write_cache(price_data)
-        return price_data
-    except Exception as exc:
-        error_code = _api_error_code(exc)
-        if cache:
-            result = dict(cache)
-            result["stale"] = True
-            result["error"] = error_code
-            result["source"] = "cache"
-            return result
-        return {
-            "current_ounce_price": 0.0,
-            "current_gram_price": 0.0,
-            "ounce_change": 0.0,
-            "gram_change": 0.0,
-            "change_pct": 0.0,
-            "currency": "SAR",
-            "metal": "XAU",
-            "fetched_at": None,
-            "source": "none",
-            "stale": True,
-            "error": error_code,
-        }
+    payload = _fetch_worker()
+    valid = _valid_quote(payload)
+    stale = not valid or not _cache_is_fresh(payload)
+    quote = payload if valid else _EMPTY_QUOTE
+    if stale and cached and (not valid or _quote_time(cache) > _quote_time(payload)):
+        quote = cache
+    source = "cache" if stale else payload.get("source", "api")
+    result = {
+        **{field: quote[field] for field in _EMPTY_QUOTE},
+        "source": "none" if quote is _EMPTY_QUOTE else source,
+        "stale": stale,
+        "error": (payload.get("error") or "invalid_response") if stale else None,
+        "usage": get_api_usage_stats(payload if "usage" in payload else cache),
+    }
+    # Pending and failed refreshes are always rechecked on the next Streamlit run.
+    if not stale or "usage" in payload:
+        try:
+            _write_cache(result)
+        except OSError:
+            pass  # A read-only filesystem should not prevent showing a valid quote.
+    return result
 
 
 def get_cached_gold_price(force_refresh: bool = False) -> dict:
@@ -266,36 +161,11 @@ def _month_starts(start: date, end: date) -> list[date]:
 
 
 def get_historical_gram_price(target_date: date) -> float | None:
-    date_key = target_date.strftime("%Y%m%d")
-    history = _read_history_cache()
-
-    if date_key in history:
-        return round_num(float(history[date_key]))
-
-    api_key = get_gold_api_key()
-    if not api_key:
-        return None
-
+    # Historical projections can use existing local records only.
+    value = _read_json(HISTORY_CACHE_FILE).get(target_date.strftime("%Y%m%d"))
     try:
-        url = f"{GOLD_API_URL}/{date_key}"
-        response = requests.get(
-            url,
-            headers={
-                "x-access-token": api_key,
-                "Content-Type": "application/json",
-            },
-            timeout=10,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        _log_api_request(f"historical:{date_key}", success=True)
-        ounce_price = float(payload["price"])
-        gram_price = round_num(ounce_price / OUNCES_PER_GRAM)
-        history[date_key] = gram_price
-        _write_history_cache(history)
-        return gram_price
-    except Exception as exc:
-        _log_api_request(f"historical:{date_key}", success=False, error=_api_error_code(exc))
+        return round_num(float(value)) if value is not None else None
+    except (TypeError, ValueError):
         return None
 
 
@@ -305,7 +175,7 @@ def get_monthly_gram_prices(
     end: date,
     current_price: float,
 ) -> dict[str, float | None]:
-    today = date.today()
+    today = datetime.now(SAUDI_TZ).date()
     current_month_start = date(today.year, today.month, 1)
     prices: dict[str, float | None] = {}
 
@@ -320,5 +190,5 @@ def get_monthly_gram_prices(
 
 
 def get_projection_monthly_prices(current_price: float) -> dict[str, float | None]:
-    end = date.today().replace(day=1)
+    end = datetime.now(SAUDI_TZ).date().replace(day=1)
     return get_monthly_gram_prices(PROJECTION_START, end, current_price)

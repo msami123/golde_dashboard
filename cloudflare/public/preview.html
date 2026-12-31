@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>ذهبك | معاينة الآيفون</title>
+  <link rel="icon" href="./logo.svg">
+  <link rel="stylesheet" href="./preview.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>ذهبك</h1><p>معاينة تفاعلية للآيفون ببيانات تجريبية</p></div>
+      <nav aria-label="مجموعات المعاينة">
+        <button data-mode="screens">الرئيسية</button>
+        <button data-mode="more">التفاصيل</button>
+        <button data-mode="manage">الحساب</button>
+      </nav>
+    </header>
+    <div id="phones"></div>
+    <footer><a href="./?demo=1#home">تجربة التطبيق ↖</a></footer>
+  </main>
+  <template id="mock">
+    <section>
+      <div class="caption"><h2></h2></div>
+      <div class="phone">
+        <div class="status" aria-hidden="true" dir="ltr"><b>9:41</b><div class="island"></div>
+          <svg viewBox="0 0 62 14" width="62" height="14" fill="currentColor">
+            <path d="M1 12V9H4V12ZM5.3 12V7H8.3V12ZM9.6 12V5H12.6V12ZM13.9 12V2H16.9V12Z"/>
+            <path d="M20 5Q28-2.2 36 5L34.3 6.8Q28 1.3 21.7 6.8ZM23 8Q28 3.7 33 8L31.4 9.6Q28 6.8 24.6 9.6ZM26 11Q28 9 30 11L28 13Z"/>
+            <rect x="40" y="2" width="19" height="10" rx="2.5" fill="none" stroke="currentColor" opacity=".6"/>
+            <rect x="41.5" y="3.5" width="16" height="7" rx="1.4"/><path d="M60 5q3 2 0 4Z"/>
+          </svg>
+        </div>
+        <iframe></iframe>
+        <div class="safe" aria-hidden="true"></div>
+      </div>
+    </section>
+  </template>
+  <script type="module" src="./preview.js"></script>
+</body></html>

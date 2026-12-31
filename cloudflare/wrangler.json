@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "gold-project",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_metrics": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gold-project-db",
+      "database_id": "b3eb067e-ce50-4c92-a8ee-5052d1316905",
+      "remote": false,
+      "migrations_dir": "migrations"
+    }
+  ],
+  "assets": {
+    "directory": "./public",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "vars": {
+    "USE_PGCRYPTO": "true",
+    "GOLD_ORIGIN": "https://gold-project.msami0700.workers.dev"
+  },
+  "triggers": {
+    "crons": [
+      "0 21 * * *"
+    ]
+  }
+}
