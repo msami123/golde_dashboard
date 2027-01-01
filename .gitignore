@@ -1,4 +1,8 @@
 .env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
 .venv/
 __pycache__/
 *.py[cod]
@@ -6,4 +10,3 @@ __pycache__/
 cache/
 .DS_Store
 .streamlit/secrets.toml
-!.streamlit/secrets.toml.example

@@ -14,6 +14,7 @@
 * {box-sizing:border-box}
 body,h1,h2,p,figure{margin:0}
 body {background:var(--bg);color:var(--ink);min-height:100vh;min-height:100svh;-webkit-font-smoothing:antialiased}
+body[data-locked] {visibility:hidden}
 [hidden],#mast:empty{display:none!important}
 main,.mast-inner {max-width:36rem;margin:auto;padding-inline:max(var(--edge),env(safe-area-inset-right)) max(var(--edge),env(safe-area-inset-left))}
 main {container-type:inline-size;padding-block:calc(1.18rem + env(safe-area-inset-top)) calc(2rem + var(--bottom))}

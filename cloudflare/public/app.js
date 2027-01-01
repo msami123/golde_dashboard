@@ -1,3 +1,4 @@
+import { sessionClock } from "./session.js";
 import { portfolio, trajectory, forecast } from "./portfolio.js";
 
 const $ = selector => document.querySelector(selector);
@@ -6,7 +7,9 @@ import { symbols } from "./icons.js";
 document.body.insertAdjacentHTML("afterbegin",`<svg aria-hidden="true" width="0" height="0" style="position:absolute">${symbols}</svg>`);
 import { sampleBars } from "./fixtures.js";
 import { graph, bindGraph } from "./chart.js";
-const isDemo = new URLSearchParams(location.search).get('demo')==='1';
+const localPreview = ["127.0.0.1","localhost","[::1]"].includes(location.hostname);
+const isDemo = localPreview && new URLSearchParams(location.search).get("demo")==="1";
+if(!isDemo && location.search) history.replaceState(null,"",location.pathname+location.hash);
 const timeZone="Asia/Riyadh";
 const dayFormat=new Intl.DateTimeFormat("sv-SE",{timeZone});
 const riyadhDay=(timestamp=Date.now())=>dayFormat.format(timestamp);
@@ -203,7 +206,7 @@ function person(p={}) {
 function edit(b){
   const current = b||{purchase_date:riyadhDay(), grams:5, ownership_percentage:100,participants:[]};
   return header(b?"تعديل السبيكة":"إضافة سبيكة",{back:b?"detail/"+b.id:origin,eye:false})+
-  `<form id="editor" data-id="${b?.id||""}" autocomplete="off">
+  `<form method="post" id="editor" data-id="${b?.id||""}" autocomplete="off">
     ${input("شكل السبيكة","bar_type",current.bar_type,"text",'placeholder="مثلاً سبيكة سويسرية" maxlength="100"')}
     <div class="pair">${input("تاريخ الشراء","purchase_date",current.purchase_date,"date",'dir="ltr"')}
     ${input("الوزن بالجرام","grams",current.grams,"number",'min="0.1" step="any" inputmode="decimal"')}</div>
@@ -265,10 +268,10 @@ function login(){
   return `<div class="login">
     <div class="login-heading"><span class="brand">ذهبك</span></div>
     <div class="login-body"><h1>تسجيل الدخول</h1><p>سجلّك الشخصي لكل ما تملك من الذهب.</p>
-    <form id="login">${credentials("username","اسم المستخدم","username",isDemo?"sara_demo":"")}
+    <form method="post" id="login">${credentials("username","اسم المستخدم","username",isDemo?"sara_demo":"")}
     ${credentials("password","كلمة المرور","current-password",isDemo?"demoonly":"")}
     ${submit("تسجيل الدخول")}</form>
-    ${isDemo?'<p class="footnote">بيانات تجريبية فقط</p>':'<a class="btn secondary" href="./?demo=1#home">استكشاف نسخة تجريبية</a>'}
+    ${isDemo?'<p class="footnote">بيانات تجريبية فقط</p>':localPreview?'<a class="btn secondary" href="./?demo=1#home">استكشاف نسخة تجريبية</a>':'<p class="footnote">تنتهي الجلسة بعد 30 دقيقة من تسجيل الدخول.</p>'}
     </div></div>`;
 }
 function users(){
@@ -280,7 +283,7 @@ function users(){
 }
 function newUser(){
   return header("إضافة مستخدم",{back:"users",eye:false})+
-    `<form id="newUser">${credentials("username","اسم المستخدم","username",isDemo?"demo_guest":"")}
+    `<form method="post" id="newUser">${credentials("username","اسم المستخدم","username",isDemo?"demo_guest":"")}
       ${credentials("password","كلمة المرور","new-password",isDemo?"demoonly":"")}
       <label class="check">صلاحيات المدير<input type="checkbox" name="is_admin"></label>
       ${submit(isDemo?"تجربة إضافة مستخدم":"إنشاء الحساب")}
@@ -288,17 +291,16 @@ function newUser(){
 }
 function password(){
   return header("تغيير كلمة المرور",{back:"account",eye:false})+
-    `<form id="password">${credentials("current_password","كلمة المرور الحالية","current-password")}
+    `<form method="post" id="password">${credentials("current_password","كلمة المرور الحالية","current-password")}
     ${credentials("new_password","كلمة المرور الجديدة","new-password")}
     ${credentials("confirm","تأكيد كلمة المرور","new-password")}${submit("تحديث كلمة المرور")}</form>`;
 }
 const loginLink = location.origin + "/#login";
 function invite(){
-  const local=/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
   return header("رابط الدخول",{back:"users",eye:false})+
     `<section class="item panel"><span class="avatar">${icon("link",28)}</span><h2>مشاركة رابط الدخول</h2>
-    <p>أرسل للمستخدم رابط الصفحة، وشاركه بيانات حسابه بشكل منفصل.</p>
-    ${isDemo||local?`<p class="footnote">الرابط العام يتوفر بعد النشر. هذه معاينة محلية فقط.</p><a class="btn primary" href="./?demo=1#login">معاينة صفحة الدخول</a>`:
+    <p>يفتح الرابط صفحة تسجيل الدخول. كل شخص يدخل ببيانات حسابه.</p>
+    ${localPreview?`<p class="footnote">هذه معاينة محلية. شارك رابط الدخول من التطبيق المنشور.</p><a class="btn primary" href="./?demo=1#login">معاينة صفحة الدخول</a>`:
     `<p dir="ltr">${esc(loginLink)}</p><button class="btn primary" data-do="share">${icon("share-2",19)}مشاركة الرابط</button><button class="btn secondary" data-do="copy">نسخ الرابط</button>`}</section>`;
 }
 function analysis(){
@@ -328,23 +330,70 @@ function notify(text){
  $("#notice").textContent=text;
  toast=setTimeout(()=>$("#notice").textContent="",3000);
 }
+const expiry = sessionClock(() => lockScreen(errors.unauthorized));
+const changes = !isDemo && "BroadcastChannel" in window ? new BroadcastChannel("gold-auth") : null;
+let validating = false;
 function clearData(){
  revision++;
+ expiry.clear();
  currentUser=null; bars=[]; members=null; quoteData={}; price=0; privateMode=false;
+ ({metrics,summary}=portfolio([],0));
  search="";shape="";filter="all";scope=0;showCost=false;range="all";sort="new";loadingError=false;
+ origin="home";
+ clearTimeout(toast);
+ $("#notice").textContent="";
 }
+function lockScreen(reason=""){
+ clearData();
+ validating=false;
+ document.body.removeAttribute("data-locked");
+ history.replaceState(null,"","/#login");
+ render();
+ if(reason) notify(reason);
+}
+if(changes) changes.onmessage=()=>{
+ if(currentUser) lockScreen("تغيّرت الجلسة في نافذة أخرى. سجّل دخولك مجددًا.");
+};
 async function api(path,method="GET",data) {
  if(isDemo) throw new Error("unavailable");
+ if(!expiry.check()) throw new Error("unauthorized");
  const version=revision;
  const response=await fetch("/api/"+path,{method,cache:"no-store",credentials:"same-origin",
-   headers:data?{"Content-Type":"application/json"}:{},body:data?JSON.stringify(data):undefined});
+   redirect:"error",headers:data?{"Content-Type":"application/json"}:{},body:data?JSON.stringify(data):undefined});
+ const received=performance.now();
  const result=await response.json();
- if(version!==revision) throw new Error("unauthorized");
+ if(version!==revision || !expiry.check()) throw new Error("unauthorized");
  if(!response.ok){
-   if(result.error==="unauthorized"){clearData();location.hash="login";render()}
+   if(response.status===401 && currentUser) lockScreen(errors.unauthorized);
    throw new Error(result.error || "unavailable");
  }
+ if((path==="login" || path==="session") && result.user && !expiry.accept(result,received)){
+   if(currentUser) lockScreen(errors.unauthorized);
+   throw new Error("unauthorized");
+ }
  return result;
+}
+function coverPrivatePage(){
+ if(!isDemo && currentUser) document.body.dataset.locked="";
+}
+async function resume(){
+ if(document.hidden || !expiry.check() || validating) return;
+ if(isDemo || !currentUser || !document.body.hasAttribute("data-locked")) return checkDay();
+ const version=revision;
+ validating=true;
+ try{
+   const {user}=await api("session");
+   if(version!==revision) return;
+   if(!user || user.id!==currentUser.id || user.is_admin!==currentUser.is_admin){
+     return lockScreen(errors.unauthorized);
+   }
+   document.body.removeAttribute("data-locked");
+   checkDay();
+ }catch{
+   if(version===revision) lockScreen("تعذّر التحقّق من الجلسة. سجّل دخولك مجددًا.");
+ }finally{
+   if(version===revision) validating=false;
+ }
 }
 async function readQuote(){
  if(isDemo) return demoQuote();
@@ -369,25 +418,32 @@ async function loadData() {
  } catch { if(version===revision) loadingError=true; }
 }
 async function start(){
- if(!isDemo){
+ if(!isDemo && location.hash!=="#login"){
+   const version=revision;
    try {
-     currentUser=(await api("session")).user;
-     if(currentUser) await loadData();
-   } catch { loadingError=true; }
+     const {user}=await api("session");
+     if(version===revision && location.hash!=="#login"){
+       currentUser=user;
+       if(currentUser) await loadData();
+     }else expiry.clear();
+   } catch { if(version===revision) loadingError=true; }
  }
  started=true;
  render();
+ if(document.hidden) coverPrivatePage();
 }
 function bindChart(){
  bindGraph($("#graph"),p=>privateMode?"••••":date(p.date)+" · "+fmt(p.value,2)+" ر.س");
 }
 function render(top=true){
- if(!started) return;
+ if(!started || !expiry.check()) return;
  const [name,id]=location.hash.slice(1).split("/");
  if(["home","bars","shared","analysis"].includes(page)) origin=page;
  page=Object.hasOwn(routes,name)?name:"home";
- if(!currentUser) page="login";
- else if(page==="login"&&!isDemo) page="home";
+ if(!currentUser){
+   page="login";
+   if(location.hash!=="#login") history.replaceState(null,"","/#login");
+ }else if(page==="login"&&!isDemo) return lockScreen();
  if(["users","newUser","invite"].includes(page)&&!currentUser?.is_admin) page="account";
  if(isDemo&&page==="password") page="account";
  if(privateMode&&page==="edit"&&id){page="bars";notify("أظهر القيم أولًا لتعديل السبيكة.")}
@@ -403,11 +459,11 @@ function render(top=true){
  $("#mast").innerHTML=loginPage?"":`<div class="mast-inner">${brand}<nav>${nav}</nav>
  <div class="mast-tools"><a href="#edit" class="add-desktop primary">${icon("plus",17)}إضافة سبيكة</a>
  <a class="account-link" href="#account" aria-label="حسابي">${icon("circle-user-round",24)}</a></div></div>`;
- app.innerHTML=loadingError?`<div class="welcome"><h1>تعذّر فتح محفظتك</h1><p>تحقق من الاتصال ثم حاول مجددًا.</p><button class="btn primary" data-do="retry">إعادة المحاولة</button>${currentUser?'<button class="btn" data-do="logout">تسجيل الخروج</button>':'<a class="btn" href="./?demo=1#home">التجربة دون اتصال</a>'}</div>`:routes[page](+id);
+ app.innerHTML=loadingError?`<div class="welcome"><h1>تعذّر فتح محفظتك</h1><p>تحقق من الاتصال ثم حاول مجددًا.</p><button class="btn primary" data-do="retry">إعادة المحاولة</button>${currentUser?'<button class="btn" data-do="logout">تسجيل الخروج</button>':'<a class="btn" href="/#login">تسجيل الدخول</a>'}</div>`:routes[page](+id);
  if(page==="home"&&!loadingError) bindChart();
  if(page==="users"&&!members&&!loadingError){
    api("users").then(result=>{members=result.users;if(page==="users") render(false)})
-    .catch(e=>{if(page==="users") app.innerHTML=header("المستخدمون",{back:"account",eye:false})+empty(message(e.message))});
+    .catch(e=>{if(page==="users" && currentUser?.is_admin) app.innerHTML=header("المستخدمون",{back:"account",eye:false})+empty(message(e.message))});
  }
  if(parent!==window)parent.postMessage({goldPreview:true,page},location.origin);
  if(top) window.scrollTo(0,0);
@@ -513,7 +569,9 @@ async function handle(el,op,key){
     case "retry":location.reload();break;
     case "logout":
       if(isDemo){location.href="./#login";break}
-      await api("logout","POST"); clearData();location.hash="login";render();break;
+      try { await api("logout","POST"); }
+      finally { changes?.postMessage("logout"); lockScreen(); }
+      break;
  }
 }
 app.addEventListener("click",async event=>{
@@ -550,8 +608,15 @@ app.addEventListener("submit",async event=>{
  try{
    if(form.id==="editor") return await save(form);
    if(form.id==="login"){
-     if(!isDemo){currentUser=(await api("login","POST",data)).user;await loadData()}
-     location.hash="home";render();
+     if(!isDemo){
+       currentUser=(await api("login","POST",data)).user;
+       changes?.postMessage("login");
+       await loadData();
+       if(!currentUser || !expiry.check()) return;
+       history.replaceState(null,"","/#home");
+     }else location.hash="home";
+     render();
+     if(document.hidden) coverPrivatePage();
    }else if(form.id==="newUser"){
      data.is_admin=data.is_admin==="on";
      if(!isDemo){await api("users","POST",data);members=null}
@@ -561,6 +626,7 @@ app.addEventListener("submit",async event=>{
      if(data.new_password!==data.confirm){error.textContent="كلمتا المرور غير متطابقتين.";return}
      delete data.confirm;
      await api("password","POST",data);
+     changes?.postMessage("password");
      location.hash="account";notify("تم تحديث كلمة المرور");
    }
  }catch(e){
@@ -569,16 +635,18 @@ app.addEventListener("submit",async event=>{
  }finally{button.disabled=false;button.textContent=text}
 });
 window.addEventListener("hashchange",()=>{render();checkDay()});
-document.addEventListener("visibilitychange",checkDay);
-window.addEventListener("pageshow",async event=>{
- if(event.persisted&&!isDemo){
-   try{
-     const {user}=await api("session");
-     if(user?.id!==currentUser?.id || user?.is_admin!==currentUser?.is_admin) return location.reload();
-   }catch{ return location.reload() }
- }
- checkDay();
-});
+document.addEventListener("visibilitychange",()=>document.hidden?coverPrivatePage():resume());
+window.addEventListener("pagehide",coverPrivatePage);
+window.addEventListener("pageshow",resume);
+window.addEventListener("focus",resume);
+for(const name of ["pointerdown","keydown","submit","click"]){
+ document.addEventListener(name,event=>{
+   if(!expiry.check()){
+     event.preventDefault();
+     event.stopImmediatePropagation();
+   }
+ },true);
+}
 history.scrollRestoration="manual";
 start();
 if("serviceWorker" in navigator && window===parent){

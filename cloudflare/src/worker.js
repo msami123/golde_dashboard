@@ -1,8 +1,7 @@
 import { createStore } from "./store.js";
-import { signedPriceRead, readProductionPrice } from "./price-access.js";
 import { getPrice } from "./price.js";
 import {
-  ApiError, currentUser, endSession, login, newUser, publicUser, updatePassword,
+  ApiError, currentSession, endSession, login, newUser, publicUser, updatePassword,
 } from "./auth.js";
 
 function json(body, status = 200, headers = {}) {
@@ -96,6 +95,15 @@ const allowed = {
   "users/:id": ["DELETE"], "bars/:id": ["PUT", "DELETE"],
 };
 
+function sessionResponse(session) {
+  const body = {
+    user: publicUser(session?.user),
+    expires_at: session?.expires ?? null,
+    server_time: Date.now(),
+  };
+  return json(body, 200, session?.cookie ? { "Set-Cookie": session.cookie } : {});
+}
+
 async function handle(request, env) {
   const { pathname, origin, hostname } = new URL(request.url);
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
@@ -103,7 +111,14 @@ async function handle(request, env) {
       !env.SESSION_SECRET || env.SESSION_SECRET.trim().length < 32 || env.USE_PGCRYPTO !== "true")) {
     throw new ApiError(503, "unavailable");
   }
-  if (pathname === "/" || pathname === "/api/health") return health(request, env);
+  if (pathname === "/api/health") return health(request, env);
+  // The app uses fragment routing. Direct paths never carry identity or data.
+  if (["GET", "HEAD"].includes(request.method) &&
+      /^\/(?:account|admin|bars|home|detail|users|shared|edit|login|password|newUser|invite|analysis|forecast)(?:\/|$)/i.test(pathname)) {
+    return new Response(null, { status: 302, headers: {
+      Location: "/#login", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+    } });
+  }
   const match = /^\/api\/(session|login|logout|password|price|users|bars)(?:\/([1-9]\d*))?$/.exec(pathname);
   if (!match) throw new ApiError(404, "not_found");
   const id = match[2] && Number(match[2]);
@@ -117,30 +132,26 @@ async function handle(request, env) {
   // Browser form posts and requests from sibling origins must never mutate state.
   if (method !== "GET" && request.headers.get("Origin") !== origin) throw new ApiError(403, "forbidden");
 
-  const dailyPrice = () => local && env.GOLD_ORIGIN && env.GOLD_API_KEY?.trim()
-    ? readProductionPrice(env) : getPrice(env);
-  if (route === "price" && method === "GET" && await signedPriceRead(request, env)) {
-    return json(await dailyPrice());
-  }
   const store = createStore(env);
   if (route === "login") {
-    const { user, cookie } = await login(request, env, store, await readBody(request));
-    return json({ user: publicUser(user) }, 200, { "Set-Cookie": cookie });
+    return sessionResponse(await login(request, env, store, await readBody(request)));
   }
   if (route === "logout") {
     const cookie = await endSession(request, env);
     return json({ ok: true }, 200, { "Set-Cookie": cookie });
   }
-  const user = await currentUser(request, env, store);
-  if (route === "session") return json({ user: publicUser(user) });
-  if (!user) throw new ApiError(401, "unauthorized");
+  const session = await currentSession(request, env, store);
+  if (route === "session") return sessionResponse(session);
+  if (!session) throw new ApiError(401, "unauthorized");
+  const { user } = session;
   switch (route) {
     case "password": {
-      const cookie = await updatePassword(request, env, store, user, await readBody(request));
+      const { cookie } = await updatePassword(request, env, store, session, await readBody(request));
       return json({ ok: true }, 200, { "Set-Cookie": cookie });
     }
     case "price":
-      return json(await dailyPrice());
+      // A development D1 must never spend production's provider quota.
+      return json(await getPrice(local && env.GOLD_ORIGIN ? { DB: env.DB } : env));
     case "bars":
       if (method === "GET") return json({ bars: await store.listBars(user.id) });
       return json({ bar: await store.createBar(user.id, validateBar(await readBody(request))) }, 201);

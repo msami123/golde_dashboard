@@ -1,6 +1,6 @@
 import { zipSync, strToU8 } from "./fflate.js";
 
-// Keep the Streamlit export order. Other fields, including participants, stay private.
+// Keep the original export order. Other fields, including participants, stay private.
 // Column entries contain the source key, Arabic heading, Excel width and style index.
 const columns = [
   ["id", "المعرّف", 11, 0],

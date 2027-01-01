@@ -15,7 +15,7 @@ const EMPTY_QUOTE = {
   gram_change: 0, change_pct: 0, fetched_at: null,
 };
 
-// Match Streamlit's round(float, 1), including the exact .25 midpoint.
+// Match Python round(float, 1), including the exact .25 midpoint.
 function round(value) {
   if (Math.abs(value % 1) === 0.25) return Math.trunc(value) + Math.sign(value) * 0.2;
   return Number(value.toFixed(1));

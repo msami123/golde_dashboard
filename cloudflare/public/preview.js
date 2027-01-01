@@ -31,4 +31,5 @@ window.addEventListener("message",e=>{
     frame.parentElement.dataset.screen=e.data.page;
   }
 });
-show(location.hash.slice(1));
+if (!["localhost","127.0.0.1","[::1]"].includes(location.hostname)) location.replace("/#login");
+else show(location.hash.slice(1));

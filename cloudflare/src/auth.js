@@ -1,6 +1,7 @@
 const encoder = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
-const lifetime = 30 * 86400;
+// Absolute lifetime in seconds. Reads and credential rotation never extend it.
+const lifetime = 30 * 60;
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -45,35 +46,39 @@ function parseCookie(request) {
 // session to the backend and exact password hash, including after ID reuse.
 function payload(env, token, user, expiry) {
   return encoder.encode(JSON.stringify([
-    env.DATABASE_URL ? "neon" : "d1", token, user.id, user.password_hash, expiry,
+    // The new domain also invalidates every legacy 30-day signature.
+    "session-v2", env.DATABASE_URL ? "neon" : "d1", token, user.id, user.password_hash, expiry,
   ]));
 }
 
-async function startSession(request, env, user) {
+async function startSession(request, env, user, expires) {
+  const issued = now();
+  expires ??= issued + lifetime;
   const token = crypto.randomUUID();
-  const expires = now() + lifetime;
+  const remaining = expires - issued;
+  if (remaining <= 0 || remaining > lifetime) throw new ApiError(401, "unauthorized");
   const sig = await crypto.subtle.sign("HMAC", await key(env), payload(env, token, user, expires));
   const value = token + "." + btoa(String.fromCharCode(...new Uint8Array(sig)));
-  const header = setCookie(request, value, lifetime);
+  const cookie = setCookie(request, value, remaining);
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?").bind(now()),
+    env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at <= ? OR expires_at > ?").bind(issued, issued + lifetime),
     env.DB.prepare("INSERT INTO auth_sessions(token, user_id, expires_at) VALUES (?, ?, ?)").bind(token, user.id, expires),
   ]);
-  return header;
+  return { cookie, expires };
 }
 
-export async function currentUser(request, env, store) {
+export async function currentSession(request, env, store) {
   const session = parseCookie(request);
   if (!session) return null;
   const row = await env.DB.prepare(
     "SELECT user_id, expires_at FROM auth_sessions WHERE token = ? AND expires_at > ?"
   ).bind(session.token, now()).first();
-  if (!row) return null;
+  if (!row || row.expires_at > now() + lifetime) return null;
   const user = await store.getUserById(row.user_id);
   if (!user) return null;
   const ok = await crypto.subtle.verify("HMAC", await key(env), session.signature,
     payload(env, session.token, user, row.expires_at));
-  return ok ? user : null;
+  return ok && row.expires_at > now() ? { user, expires: row.expires_at } : null;
 }
 
 export async function endSession(request, env) {
@@ -131,19 +136,20 @@ export async function login(request, env, store, data) {
   }
   if (!await store.verifyPassword(input, user.password_hash)) throw new ApiError(401, "invalid_credentials");
   await clear();
-  return { user, cookie: await startSession(request, env, user) };
+  return { user, ...await startSession(request, env, user) };
 }
 
-export async function updatePassword(request, env, store, user, data) {
+export async function updatePassword(request, env, store, { user, expires }, data) {
   const current = password(data.current_password);
   const next = password(data.new_password, true);
   const clear = await reserveAttempt(request, env, user.username);
   if (!await store.verifyPassword(current, user.password_hash)) throw new ApiError(400, "invalid_credentials");
   const hash = await store.hashPassword(next);
+  if (expires <= now()) throw new ApiError(401, "unauthorized");
   if (!await store.changePassword(user.id, hash, user.password_hash)) throw new ApiError(401, "unauthorized");
   await clear();
   await env.DB.prepare("DELETE FROM auth_sessions WHERE user_id = ?").bind(user.id).run();
-  return startSession(request, env, { ...user, password_hash: hash });
+  return startSession(request, env, { ...user, password_hash: hash }, expires);
 }
 
 export async function newUser(store, data) {
