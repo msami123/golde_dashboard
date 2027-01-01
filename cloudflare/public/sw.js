@@ -3,7 +3,8 @@ const version = "gold-app-__RELEASE__";
 const files = [
   "/", "/app.js", "/updates.js", "/session.js", "/app.css", "/portfolio.js", "/chart.js",
   "/fixtures.js", "/export.js", "/fflate.js", "/fonts/manrope.woff2", "/fonts/readex-pro.woff2",
-  "/icons.js", "/manifest.webmanifest", "/app-180.png", "/app-192.png", "/app-512.png", "/logo.svg",
+  "/icons.js", "/manifest.webmanifest", "/app-32.png", "/app-180.png", "/app-192.png",
+  "/app-512.png", "/app-maskable-512.png",
 ];
 
 async function install() {

@@ -10,8 +10,16 @@ const symbols = names.map(name => {
 writeFileSync('public/icons.js', `export const symbols = ${JSON.stringify(symbols.join(''))};\n`);
 writeFileSync("public/icons-LICENSE.txt", readFileSync("node_modules/lucide-static/LICENSE"));
 
-// The Home Screen tile is kept outside the interface.
-const tile = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
-<rect width="128" height="128" fill="#f4f4f4"/><path d="M26 87H40C56 87 46 61 62 61H74C90 61 78 40 97 40" stroke="#191919" stroke-width="9" stroke-linecap="round" fill="none"/><circle cx="97" cy="40" r="8" fill="#529a56"/></svg>`;
-writeFileSync('public/logo.svg',tile);
-for(const n of [180,192,512]) await sharp(Buffer.from(tile)).resize(n,n).png().toFile('public/app-'+n+'.png');
+// Use the chart's default green, independent of the device's contrast settings.
+const css = readFileSync("public/app.css", "utf8");
+const background = css.match(/--gain:\s*(#[0-9a-f]{6})\b/i)?.[1];
+if (!background) throw new Error("Missing --gain color in app.css");
+const icon = sharp("assets/zahabak.png").flatten({ background });
+for (const size of [32, 180, 192, 512]) {
+  await icon.clone().resize(size).png().toFile(`public/app-${size}.png`);
+}
+
+// Fit the entire silhouette inside the central 80%-diameter maskable safe zone.
+await icon.clone().resize(368)
+  .extend({ top: 72, bottom: 72, left: 72, right: 72, background })
+  .png().toFile("public/app-maskable-512.png");

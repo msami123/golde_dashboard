@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import sharp from "sharp";
 import { buildRelease } from "../scripts/release.mjs";
 
 async function fixture(t) {
@@ -85,6 +86,34 @@ function workerHarness(script, current, populate) {
   }
   return { lifecycle, intercept, events, names, paths };
 }
+
+test("install, browser and share icons use the chart green and are available offline", async t => {
+  const { source, target } = await fixture(t);
+  const current = "gold-app-" + await buildRelease(source, target);
+  const read = name => readFile(join(target, name), "utf8");
+  const sw = workerHarness(await read("sw.js"), current, async () => {});
+  await sw.lifecycle("install");
+  const html = await read("index.html");
+  const { icons } = JSON.parse(await read("manifest.webmanifest"));
+  const green = (await read("app.css")).match(/--gain:\s*#([0-9a-f]{6})/i)[1];
+  const image = html.match(/property="og:image" content="([^"]+)"/)[1];
+  assert.equal(new URL(image).protocol, "https:");
+  assert.ok(icons.some(icon => icon.purpose === "maskable"));
+  for (const [src, sizes] of [
+    ...icons.map(icon => [icon.src, icon.sizes]),
+    [html.match(/rel="apple-touch-icon"[^>]*href="([^"]+)"/)[1], "180x180"],
+    [html.match(/rel="icon"[^>]*href="([^"]+)"/)[1], "32x32"],
+    [image, "512x512"],
+  ]) {
+    const path = new URL(src, "https://test.invalid/").pathname;
+    assert.ok(sw.paths.includes(path), path);
+    const png = sharp(join(target, path));
+    const { width, height, format, hasAlpha } = await png.metadata();
+    assert.deepEqual([format, `${width}x${height}`, hasAlpha], ["png", sizes, false]);
+    const pixel = await png.extract({ left: 0, top: 0, width: 1, height: 1 }).raw().toBuffer();
+    assert.equal(pixel.toString("hex"), green, path);
+  }
+});
 
 test("the service worker takes over only after caching public files and leaves private requests alone", async t => {
   const { source, target } = await fixture(t);
