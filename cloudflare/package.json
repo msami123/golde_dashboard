@@ -9,7 +9,7 @@
     "db:local": "wrangler d1 migrations apply DB --local",
     "dev": "npm run db:local && wrangler dev --local --ip 127.0.0.1 --port 8788 --inspector-port 9231",
     "test": "node --test",
-    "build": "node scripts/assets.mjs"
+    "build": "node scripts/assets.mjs && node scripts/release.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

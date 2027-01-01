@@ -1,4 +1,5 @@
 import { sessionClock } from "./session.js";
+import { watchForUpdates } from "./updates.js";
 import { portfolio, trajectory, forecast } from "./portfolio.js";
 
 const $ = selector => document.querySelector(selector);
@@ -24,7 +25,8 @@ function demoQuote(){
 }
 let quoteData=isDemo?demoQuote():{};
 let price=quoteData.current_gram_price || 0;
-let privateMode=false,range=isDemo?"1":"all",showCost=false,shape="",loadingError=false,revision=0;
+let privateMode=!isDemo && history.state?.goldUpdate?.masked===true;
+let range=isDemo?"1":"all",showCost=false,shape="",loadingError=false,revision=0;
 let {metrics,summary}=portfolio(bars,price);
 let filter = "all", search = "", sort = "new", origin = "home";
 const demo=isDemo?'<span class="demo">تجريبي</span>':"";
@@ -333,6 +335,11 @@ function notify(text){
 const expiry = sessionClock(() => lockScreen(errors.unauthorized));
 const changes = !isDemo && "BroadcastChannel" in window ? new BroadcastChannel("gold-auth") : null;
 let validating = false;
+let updates, busyActions = 0;
+function updateBlocked(){
+ return !started || validating || busyActions>0 || document.body.hasAttribute("data-locked") ||
+   document.activeElement?.matches("input,textarea,select") || !!app.querySelector("[data-dirty]");
+}
 function clearData(){
  revision++;
  expiry.clear();
@@ -393,6 +400,7 @@ async function resume(){
    if(version===revision) lockScreen("تعذّر التحقّق من الجلسة. سجّل دخولك مجددًا.");
  }finally{
    if(version===revision) validating=false;
+   updates?.retry();
  }
 }
 async function readQuote(){
@@ -467,6 +475,7 @@ function render(top=true){
  }
  if(parent!==window)parent.postMessage({goldPreview:true,page},location.origin);
  if(top) window.scrollTo(0,0);
+ updates?.retry();
 }
 async function refresh(silent=false){
  const version=revision,previousDay=today;
@@ -578,10 +587,15 @@ app.addEventListener("click",async event=>{
  const el=event.target.closest("[data-do]");
  if(!el||el.dataset.busy) return;
  el.dataset.busy="1";
+ if(["person","remove"].includes(el.dataset.do)) el.closest("form").dataset.dirty="";
+ busyActions++;
  try{await handle(el,...el.dataset.do.split(":"))}catch(e){if(e.name!=="AbortError")notify(message(e.message))}
- finally{delete el.dataset.busy}
+ finally{delete el.dataset.busy;busyActions--;updates?.retry()}
 });
+app.addEventListener("focusout",()=>queueMicrotask(()=>updates?.retry()));
 app.addEventListener("input",({target})=>{
+  if(target.form) target.form.dataset.dirty="";
+  if(target.id==="custom" || target.id==="search") target.toggleAttribute("data-dirty",target.value!==target.defaultValue);
   if(target.id==="custom"){
     const value=Number(target.value);
     app.querySelectorAll(".segments button").forEach(btn=>btn.setAttribute("aria-pressed",btn.dataset.do==="scenario:"+value));
@@ -594,6 +608,7 @@ app.addEventListener("input",({target})=>{
   }
 });
 app.addEventListener("change",({target})=>{
+  if(target.form) target.form.dataset.dirty="";
   if(target.id==="sort"){ sort=target.value; $("#results").innerHTML=filtered(); }
   if(target.id==="shape"){ shape=target.value; $("#results").innerHTML=filtered(); }
 });
@@ -605,6 +620,7 @@ app.addEventListener("submit",async event=>{
  const data=Object.fromEntries(new FormData(form));
  const text=button.textContent;
  button.disabled=true;button.textContent="لحظة…";error.textContent="";
+ busyActions++;
  try{
    if(form.id==="editor") return await save(form);
    if(form.id==="login"){
@@ -632,7 +648,7 @@ app.addEventListener("submit",async event=>{
  }catch(e){
    error.textContent=message(e.message);
    if(!error.isConnected) notify(error.textContent);
- }finally{button.disabled=false;button.textContent=text}
+ }finally{button.disabled=false;button.textContent=text;busyActions--;updates?.retry()}
 });
 window.addEventListener("hashchange",()=>{render();checkDay()});
 document.addEventListener("visibilitychange",()=>document.hidden?coverPrivatePage():resume());
@@ -648,7 +664,7 @@ for(const name of ["pointerdown","keydown","submit","click"]){
  },true);
 }
 history.scrollRestoration="manual";
-start();
-if("serviceWorker" in navigator && window===parent){
-  navigator.serviceWorker.register("./sw.js").catch(()=>notify("وضع عدم الاتصال غير متاح"));
+if(!isDemo && window===parent){
+ updates=watchForUpdates({blocked:updateBlocked,masked:()=>privateMode});
 }
+start();
